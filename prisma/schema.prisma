@@ -1,0 +1,45 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Ticket {
+  id             Int       @id @default(autoincrement())
+  userId         String
+  username       String?
+  name           String
+  category       String
+  status         String    @default("Open")
+  assignedTo     String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  firstMessageAt DateTime?
+  firstReplyAt   DateTime?
+  closedAt       DateTime?
+  messages       Message[]
+
+  @@index([userId, status])
+}
+
+model Message {
+  id               Int      @id @default(autoincrement())
+  ticket           Ticket   @relation(fields: [ticketId], references: [id])
+  ticketId         Int
+  direction        String
+  userId           String
+  username         String?
+  name             String
+  message          String
+  time             DateTime @default(now())
+  supportMessageId Int?
+  headerMessageId  Int?
+}
+
+model Setting {
+  key   String @id
+  value String
+}

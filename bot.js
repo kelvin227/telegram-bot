@@ -1,550 +1,154 @@
+require("dotenv").config();
 const express = require("express");
-const broadcastRoute = require("./routes/function.js");
 const { Telegraf, Markup } = require("telegraf");
+const { db } = require("./lib/db");
 const detectSpam = require("./moderation/spamDetector.js");
 const price = require("./routes/calls.js");
 const extractMessageContent = require("./routes/extract.js");
-const axios = require("axios");
-const knowledgeBase = require("./knowledge.js");
-const translateText = require("./ai/translate.js");
-const generateAIResponse = require("./ai/airesponder.js");
-require("dotenv").config();
+const broadcastRoute = require("./routes/function.js");
 
-console.log("Starting bot...");
-
-const token = process.env.BOT_TOKEN;
-const CA = process.env.JBC_CONTRACT_ADDRESS;
+const { BOT_TOKEN: token, SUPPORT_GROUP_ID: supportGroupId, JBC_CONTRACT_ADDRESS: contractAddress } = process.env;
+if (!token) throw new Error("BOT_TOKEN is required");
+if (!supportGroupId) throw new Error("SUPPORT_GROUP_ID is required");
 
 const bot = new Telegraf(token);
-const userLanguages = new Map();
+const categories = ["Payments", "Campaigns", "Account", "Other"];
+const pending = new Map(); // userId -> messages sent before a category was chosen
 
-async function navigate(ctx, text, keyboard) {
-  await ctx.answerCbQuery();
+const isGroup = (ctx) => ["group", "supergroup"].includes(ctx.chat?.type);
+const isSupportGroup = (ctx) => String(ctx.chat?.id) === String(supportGroupId);
+const fullName = (u) => [u.first_name, u.last_name].filter(Boolean).join(" ") || "Telegram user";
+const openTicket = (userId) => db.ticket.findFirst({ where: { userId: String(userId), status: { not: "Closed" } }, orderBy: { id: "desc" } });
+const who = (u) => ({ userId: String(u.id), username: u.username || null, name: fullName(u) });
+const categoryKeyboard = () => Markup.inlineKeyboard(categories.map((c) => Markup.button.callback(c, `category:${c}`)), { columns: 2 });
 
-  await ctx.editMessageText(text, {
-    reply_markup: keyboard.reply_markup,
-  });
+function outsideHours() {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: process.env.SUPPORT_TIMEZONE || "Africa/Lagos", weekday: "short", hour: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+  const v = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return ["Sat", "Sun"].includes(v.weekday) || +v.hour < +(process.env.SUPPORT_HOURS_START || 9) || +v.hour >= +(process.env.SUPPORT_HOURS_END || 17);
 }
 
-function mainMenu() {
-  return Markup.inlineKeyboard([
-    [Markup.button.callback("📘 Token & Conversion", "token_menu")],
-    [Markup.button.callback("🏆 Rewards & Scores", "reward_menu")],
-    [Markup.button.callback("💰 Staking & Vesting", "staking_menu")],
-    [Markup.button.callback("🛠 Wallet & Technical Help", "wallet_menu")],
-    [Markup.button.callback("📱 App & Platform Access", "app_menu")],
-    [Markup.button.callback("🔐 Privacy & Account Deletion", "privacy_menu")],
-    [Markup.button.callback("📞 Contact Support", "support_menu")],
-  ]);
-}
-function languageMenu() {
-  return Markup.inlineKeyboard([
-    [
-      Markup.button.callback("🇬🇧 English", "lang_en"),
-      Markup.button.callback("🇪🇸 Español", "lang_es"),
-    ],
-    [Markup.button.callback("🇫🇷 Français", "lang_fr")],
-  ]);
-}
-
-bot.start((ctx) => {
-  const firstname = ctx.message.chat.first_name;
-  console.log(ctx.message.chat.id);
-
-  ctx.reply(
-    `Hello ${firstname} 👋
-    i am JBC support bot,
-    how may i assit you
-`,
-  );
-});
-
-bot.command("help", (ctx) => {
-  const helpMessage = `Here are some commands you can use:
-- /start: Start the bot
-- /help: Show this help message
-- /account: Manage your account settings
-- /question: Ask a question about the bot
-`;
-  ctx.reply(helpMessage);
-});
-
-bot.command("ca", async (ctx) => {
-  const username = ctx.message.from.username;
-
-  
-
-  await ctx.reply(` @${username}, The JBC contract address is: ${CA}`);
-})
-
-bot.action("main_menu", async (ctx) => {
-  await navigate(
-    ctx,
-    "Welcome to JBC Support Bot 🚀\n\nChoose a category below:",
-    mainMenu(),
-  );
-});
-
-bot.action("token_menu", async (ctx) => {
-  await navigate(
-    ctx,
-    "📘 Token & Conversion FAQs",
-    Markup.inlineKeyboard([
-      [
-        Markup.button.callback(
-          "Do I need BNB for conversion?",
-          "bnb_conversion",
-        ),
-      ],
-      [Markup.button.callback("OLDJBC deducted but no veJBC", "missing_vejbc")],
-      [Markup.button.callback("Unable to convert OLDJBC", "unable_convert")],
-      [Markup.button.callback("Convert veJBC to JBCV2", "convert_v2")],
-      [Markup.button.callback("Why can't I see JBCV2?", "missing_v2")],
-      [Markup.button.callback("⬅ Back", "main_menu")],
-    ]),
-  );
-});
-
-bot.action("bnb_conversion", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.token.bnb_conversion.answer);
-});
-
-bot.action("missing_vejbc", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.token.missing_vejbc.answer);
-});
-
-bot.action("unable_convert", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.token.unable_convert.answer);
-});
-
-bot.action("convert_v2", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.token.convert_v2.answer);
-});
-
-bot.action("missing_v2", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.token.missing_v2.answer);
-});
-
-//Rewards & Scores Menu
-bot.action("reward_menu", async (ctx) => {
-  await navigate(
-    ctx,
-    "🏆 Rewards & Scores",
-    Markup.inlineKeyboard([
-      [Markup.button.callback("What is the Trust Score?", "trust_score")],
-      [Markup.button.callback("What is the DAO Score?", "dao_score")],
-      [Markup.button.callback("DAO Score vs Trust Score", "dao_vs_trust")],
-      [Markup.button.callback("What rewards can I earn?", "rewards")],
-      [Markup.button.callback("Withdraw Feature", "withdraw")],
-      [Markup.button.callback("⬅ Back", "main_menu")],
-    ]),
-  );
-});
-
-bot.action("trust_score", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.reward.trust_score.answer);
-});
-
-bot.action("dao_score", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.reward.dao_score.answer);
-});
-
-bot.action("dao_vs_trust", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.reward.dao_vs_trust.answer);
-});
-
-bot.action("rewards", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.reward.rewards.answer);
-});
-
-bot.action("withdraw", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.reward.withdraw.answer);
-});
-
-//staking & Vesting
-bot.action("staking_menu", async (ctx) => {
-  await navigate(
-    ctx,
-    "💰 Staking & Vesting",
-    Markup.inlineKeyboard([
-      [Markup.button.callback("What is staking?", "staking")],
-      [Markup.button.callback("What is vesting?", "vesting")],
-      [Markup.button.callback("Difference", "staking_vs_vesting")],
-      [Markup.button.callback("What is veJBC?", "veJBC")],
-      [Markup.button.callback("What is JBCv2?", "JBCv2")],
-      [Markup.button.callback("veJBC vs JBCv2", "veJBC_vs_JBCv2")],
-      [Markup.button.callback("Vesting completed", "vesting_completed")],
-      [Markup.button.callback("Claiming", "claims")],
-      [Markup.button.callback("⬅ Back", "main_menu")],
-    ]),
-  );
-});
-bot.action("staking", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.staking.staking.answer);
-});
-
-bot.action("vesting", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.staking.vesting.answer);
-});
-
-bot.action("staking_vs_vesting", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.staking.staking_vs_vesting.answer);
-});
-
-bot.action("veJBC", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.staking.veJBC.answer);
-});
-
-bot.action("JBCv2", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.staking.JBCv2.answer);
-});
-
-bot.action("veJBC_vs_JBCv2", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.staking.veJBC_vs_JBCv2.answer);
-});
-
-bot.action("vesting_completed", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.staking.vesting_completed.answer);
-});
-
-bot.action("claims", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.staking.claims.answer);
-});
-
-//Wallet & Technical Help Menu
-bot.action("wallet_menu", async (ctx) => {
-  await navigate(
-    ctx,
-    "🛠 Wallet & Technical Help",
-    Markup.inlineKeyboard([
-      [Markup.button.callback("Wrong Wallet Address", "wrong_wallet")],
-      [Markup.button.callback("HANDSHAKE Error", "handshake_error")],
-      [Markup.button.callback("Contract vs Wallet address", "contract_wallet")],
-      [Markup.button.callback("Why BSC address is required", "bsc_address")],
-      [Markup.button.callback("Rewards not received", "rewards_not_received")],
-      [Markup.button.callback("⬅ Back", "main_menu")],
-    ]),
-  );
-});
-
-bot.action("wrong_wallet", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.wallet.wrong_wallet.answer);
-});
-
-bot.action("handshake_error", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.wallet.handshake_error.answer);
-});
-
-bot.action("contract_wallet", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.wallet.contract_wallet.answer);
-});
-
-bot.action("bsc_address", async (ctx) => {
-  await ctx.answerCbQuery();
-  ctx.reply(knowledgeBase.wallet.bsc_address.answer);
-});
-
-bot.action(`rewards_not_received`, async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(`Possible reasons include:
-Reward distribution is still processing.
-Delays from the platform or smart contract.
-Incorrect wallet address submission.
-Rewards are scheduled for batch distribution.
-You should verify your wallet address, check the task status, and contact the project support team if the delay continues.
-`);
-});
-
-//App & Platform Access Menu
-bot.action("app_menu", async (ctx) => {
-  await navigate(
-    ctx,
-    "📱 App & Platform Access",
-    Markup.inlineKeyboard([
-      [Markup.button.callback("Is the iOS app available?", "ios_app")],
-      [Markup.button.callback("⬅ Back", "main_menu")],
-    ]),
-  );
-});
-
-bot.action(`ios_app`, async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(
-    knowledgeBase.app.ios_app.answer,
-    Markup.inlineKeyboard([
-      [
-        Markup.button.url(
-          "Join iOS Test Group",
-          "https://testflight.apple.com/join/FvsUb6C8",
-        ),
-      ],
-    ]),
-  );
-});
-
-bot.command(`price`, async (ctx) => {
-  const chatType = ctx.chat.type;
-
-  const disabled = true;
-
-  const isGroup = chatType === "group" || chatType === "supergroup";
-
-  if (!isGroup) {
-    console.log("not a group");
-    return;
+async function forward(ctx, ticket, { messageId, text }) {
+  const header = await ctx.telegram.sendMessage(supportGroupId,
+    `🎫 Ticket #${ticket.id} · ${ticket.status}\n👤 ${ticket.name}${ticket.username ? ` (@${ticket.username})` : ""}\n🆔 ${ticket.userId} · 🗂 ${ticket.category}\nUse Telegram Reply to answer this user.`);
+  const copy = await ctx.telegram.copyMessage(supportGroupId, ctx.chat.id, messageId)
+    .catch(() => ctx.telegram.sendMessage(supportGroupId, text));
+  await db.message.create({ data: { ticketId: ticket.id, direction: "user", ...who(ctx.from), message: text, supportMessageId: copy.message_id, headerMessageId: header.message_id } });
+  if (!ticket.firstMessageAt) {
+    await db.ticket.update({ where: { id: ticket.id }, data: { firstMessageAt: new Date() } });
+    await ctx.reply(`Thanks for your message. Support will reply as soon as they can. Ticket #${ticket.id}.`);
+    if (outsideHours()) await ctx.reply("Thanks for your message, our team will reply within 24 hours.");
   }
-  const username = ctx.message.from.username;
+}
 
+bot.start(async (ctx) => {
+  if (isGroup(ctx)) return;
+  await ctx.reply(`Hello ${ctx.from.first_name || "there"}! Welcome to support. Choose a category to get started.`, categoryKeyboard());
+});
 
-  if(disabled){
-    ctx.reply(`@${username} price check through the bot has been deactivated for maintenance and will be activated soon.`)
-  }else{
-    const checkPrice = await price();
-
-  ctx.reply(
-    `@${username} 
-    JBC is currently selling for
-    ${checkPrice} per token`,
-  );
+bot.action(/^category:(.+)$/, async (ctx) => {
+  await ctx.answerCbQuery().catch(() => {}); // old button taps expire
+  const category = ctx.match[1];
+  if (!categories.includes(category)) return;
+  let ticket = await openTicket(ctx.from.id);
+  if (!ticket) {
+    ticket = await db.ticket.create({ data: { ...who(ctx.from), category } });
+    await ctx.reply(`Thanks. Your ${category} ticket is #${ticket.id}.`);
   }
-
-  
-  
+  const waiting = pending.get(ctx.from.id) || [];
+  pending.delete(ctx.from.id);
+  if (!waiting.length) return ctx.reply("Please describe your issue.");
+  for (const item of waiting) {
+    await forward(ctx, ticket, item);
+    ticket.firstMessageAt ||= new Date();
+  }
 });
 
-//Privacy & Account Deletion Menu
-bot.action("privacy_menu", async (ctx) => {
-  await navigate(
-    ctx,
-    "🔐 Privacy & Account Deletion",
-    Markup.inlineKeyboard([
-      [
-        Markup.button.callback(
-          "How long do you retain user data after account deletion?",
-          "data_retention",
-        ),
-      ],
-      [
-        Markup.button.callback(
-          "What personal information is kept after deletion (phone number, email, device data, wallet information, etc.)?",
-          "data_retention_details",
-        ),
-      ],
-      [
-        Markup.button.callback(
-          "Is account deletion permanent?",
-          "account_deletion_permanent",
-        ),
-      ],
-      [
-        Markup.button.callback(
-          "Can users request full removal of personal data?",
-          "full_data_removal",
-        ),
-      ],
-      [
-        Markup.button.callback(
-          "Do you share user data with third parties?",
-          "data_sharing",
-        ),
-      ],
-      [Markup.button.callback("⬅ Back", "main_menu")],
-    ]),
-  );
+bot.command("help", (ctx) => ctx.reply(isSupportGroup(ctx)
+  ? "Support: /close <ticket>, /assign <ticket> @username, /history @username\nGroup utilities: /price, /ca"
+  : "Send me a message here and I’ll pass it to the support team."));
+
+bot.command("close", async (ctx) => {
+  if (!isSupportGroup(ctx)) return;
+  const id = Number(ctx.message.text.match(/\s(\d{1,9})/)?.[1] || 0);
+  const ticket = await db.ticket.findUnique({ where: { id } });
+  if (!ticket) return ctx.reply("Ticket not found. Use /close <ticket number>.");
+  await db.ticket.update({ where: { id }, data: { status: "Closed", closedAt: new Date() } });
+  await ctx.telegram.sendMessage(ticket.userId, `Your support ticket #${id} has been closed. Send a new message if you still need help.`).catch(() => {});
+  return ctx.reply(`Ticket #${id} closed.`);
 });
 
-bot.action("data_retention", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.privacy.data_retention.answer);
+bot.command("assign", async (ctx) => {
+  if (!isSupportGroup(ctx)) return;
+  const [, id, name] = ctx.message.text.match(/^\/assign(?:@\w+)?\s+(\d{1,9})\s+@?(\w+)/i) || [];
+  const ticket = id && await db.ticket.findUnique({ where: { id: Number(id) } });
+  if (!ticket) return ctx.reply("Usage: /assign <ticket number> @username");
+  await db.ticket.update({ where: { id: ticket.id }, data: { assignedTo: name, status: ticket.status === "Open" ? "In Progress" : ticket.status } });
+  return ctx.reply(`Ticket #${ticket.id} assigned to @${name}.`);
 });
 
-bot.action("data_retention_details", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.privacy.data_retention_details.answer);
+bot.command("history", async (ctx) => {
+  if (!isSupportGroup(ctx)) return;
+  const username = ctx.message.text.match(/@(\w+)\s*$/)?.[1];
+  if (!username) return ctx.reply("Usage: /history @username");
+  const tickets = await db.ticket.findMany({ where: { username: { equals: username, mode: "insensitive" } }, orderBy: { id: "desc" }, take: 10 });
+  return ctx.reply(tickets.map((t) => `#${t.id} · ${t.status} · ${t.category} · ${t.createdAt.toISOString().slice(0, 10)}`).join("\n") || `No tickets found for @${username}.`);
 });
 
-bot.action("account_deletion_permanent", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.privacy.account_deletion_permanent.answer);
+const mention = (ctx) => ctx.from.username ? `@${ctx.from.username}` : ctx.from.first_name;
+bot.command("price", async (ctx) => {
+  if (!isGroup(ctx)) return;
+  if (process.env.PRICE_COMMAND_DISABLED !== "false") return ctx.reply(`${mention(ctx)}, price checks are currently deactivated for maintenance.`);
+  try { return await ctx.reply(`${mention(ctx)}, JBC is currently selling for ${await price()} per token.`); }
+  catch (error) { console.error("Price lookup failed", error); return ctx.reply("Price lookup is unavailable right now."); }
 });
-
-bot.action("full_data_removal", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.privacy.full_data_removal.answer);
-});
-
-bot.action("data_sharing", async (ctx) => {
-  await ctx.answerCbQuery();
-
-  ctx.reply(knowledgeBase.privacy.data_sharing.answer);
+bot.command("ca", (ctx) => {
+  if (!isGroup(ctx)) return;
+  return ctx.reply(contractAddress ? `${mention(ctx)}, the JBC contract address is: ${contractAddress}` : "The contract address is not configured.");
 });
 
 bot.on("message", async (ctx) => {
-  const admin = ['NgeneEl', 'NETKOY', 'STEFEN_THE2ND', 'Adelasola_David',  'narazee31', 'AleTheGreez', 'NicDic007', 'Jimmyboss47']
-  const senderId = ctx.from.id;
-  const message = extractMessageContent(ctx);
-  const chatType = ctx.chat.type;
-  const chatId = ctx.message.message_thread_id;
-  const userLang = ctx.from.language_code || "en";
-  const username = ctx.message.from.username;
+  if (ctx.message.text?.startsWith("/")) return;
+  const text = extractMessageContent(ctx) || "(attachment)";
 
-  console.log(chatId);
-
-  console.log(message);
-  console.log(JSON.stringify(ctx.message));
-  console.log(ctx.message.sticker)
-  console.log(ctx.message.text)
-
-
-  console.log("Chat type:", chatType);
-
-  // ==========================================
-  // 1. CHECK IF THIS IS A GROUP
-  // ==========================================
-  const isGroup = chatType === "group" || chatType === "supergroup";
-
-  if (isGroup) {
-    const botUsername = ctx.botInfo.username;
-    // ------------------------------------------
-    // CHECK 1: Is the bot mentioned?
-    // ------------------------------------------
-    const isMentioned = message.includes(`@${botUsername}`);
-
-    // ------------------------------------------
-    // CHECK 2: Is the user replying to the bot?
-    // ------------------------------------------
-    const isReplyToBot =
-      ctx.message.reply_to_message &&
-      ctx.message.reply_to_message.from &&
-      ctx.message.reply_to_message.from.id === ctx.botInfo.id;
-
-    // Ignore normal group conversations
-    if (!isMentioned && !isReplyToBot) {
-      console.log("checking spam");
-      const detect = detectSpam(message, {
-        userId: senderId,
-        entities: ctx.message.entities || ctx.message.caption_entities,
-      });
-
-      console.log(detect.score, detect.isSpam, detect.reasons);
-
-      if(admin.includes(username)){
-        return;
-      }else{
-        if (detect.isSpam) {
-        await ctx.telegram.deleteMessage(ctx.chat.id, ctx.message.message_id);
-        return;
-      }
-      }
-
-      if (detect.needsReview) {
-        // Doesn't cross the delete threshold on its own — log it so you
-        // can see borderline cases and retune weights, without risking
-        // false-positive deletes on legitimate messages.
-        console.log(`[spam-review] chat=${ctx.chat.id} user=${senderId} score=${detect.score}`);
-      }
-      return;
+  if (isGroup(ctx)) {
+    const replyTo = ctx.message.reply_to_message?.message_id;
+    const original = replyTo && isSupportGroup(ctx) && await db.message.findFirst({
+      where: { OR: [{ supportMessageId: replyTo }, { headerMessageId: replyTo }] }, include: { ticket: true },
+    });
+    if (original) {
+      const { ticket } = original;
+      if (ticket.status === "Closed") return ctx.reply("This ticket is closed. Reopen it in the dashboard before replying.");
+      try { await ctx.telegram.copyMessage(ticket.userId, ctx.chat.id, ctx.message.message_id); }
+      catch (error) { console.error("Reply failed", error); return ctx.reply("I could not deliver that reply. The user may have blocked the bot."); }
+      await db.message.create({ data: { ticketId: ticket.id, direction: "agent", ...who(ctx.from), message: text } });
+      await db.ticket.update({ where: { id: ticket.id }, data: { status: "In Progress", assignedTo: ticket.assignedTo || ctx.from.username || String(ctx.from.id), firstReplyAt: ticket.firstReplyAt || new Date() } });
+      return ctx.reply(`↩️ Sent to ticket #${ticket.id}.`);
     }
-
-    // ------------------------------------------
-    // REMOVE BOT MENTION
-    // ------------------------------------------
-    const userMessage = isMentioned
-      ? message.replace(new RegExp(`@${botUsername}`, "gi"), "").trim()
-      : message.trim();
-
-    // User mentioned the bot but didn't ask anything
-    if (!userMessage) {
-      return ctx.reply("👋 How can I help you?");
-    }
-
-    try {
-      await ctx.sendChatAction("typing");
-
-      const result = await generateAIResponse(userMessage);
-
-      return ctx.reply(result.answer);
-    } catch (error) {
-      console.error("AI group handler error:", error);
-
-      return ctx.reply(
-        "Sorry, I couldn't process your question right now. Please try again.",
-      );
-    }
+    const admins = (process.env.GROUP_ADMIN_USERNAMES || "NgeneEl,NETKOY,STEFEN_THE2ND,Adelasola_David,narazee31,AleTheGreez,NicDic007,Jimmyboss47").toLowerCase().split(",").map((a) => a.trim());
+    if (admins.includes((ctx.from.username || "").toLowerCase())) return;
+    const result = detectSpam(extractMessageContent(ctx) || "", { userId: ctx.from.id, entities: ctx.message.entities || ctx.message.caption_entities });
+    if (result.isSpam) await ctx.deleteMessage().catch(() => {});
+    else if (result.needsReview) console.log(`[spam-review] chat=${ctx.chat.id} user=${ctx.from.id} score=${result.score}`);
+    return;
   }
 
-  // ==========================================
-  // 2. PRIVATE CHAT AI SUPPORT
-  // ==========================================
-  try {
-    await ctx.sendChatAction("typing");
-    const result = await generateAIResponse(message);
-    let reply = result.answer;
-
-    await ctx.reply(reply);
-  } catch (error) {
-    console.error("AI handler error:", error);
-
-    await ctx.reply(
-      "Sorry, I couldn't process your question right now. Please try again or contact human support.",
-    );
+  const item = { messageId: ctx.message.message_id, text };
+  const ticket = await openTicket(ctx.from.id);
+  if (!ticket) {
+    pending.set(ctx.from.id, [...(pending.get(ctx.from.id) || []), item].slice(-10));
+    return ctx.reply("Choose a category and I’ll send your message to support.", categoryKeyboard());
   }
+  try { await forward(ctx, ticket, item); }
+  catch (error) { console.error("Could not forward support message", error); await ctx.reply("I couldn’t pass your message to support. Please try again shortly."); }
 });
 
-bot.launch();
+bot.catch((error, ctx) => console.error(`Update ${ctx.update.update_id} failed`, error));
 
-console.log("Bot started successfully");
-
-// ==========================================
-// EXPRESS API SERVER (runs alongside the bot)
-// ==========================================
 const app = express();
 app.use(express.json());
-
-app.use("/api", broadcastRoute(bot)); // pass the same bot instance so it can send messages
-
-const PORT = process.env.PORT || 3232;
-app.listen(PORT, () => {
-  console.log(`API server running on port ${PORT}`);
-});
-
-// Graceful shutdown — stops both the bot and lets any in-flight requests finish
-process.once("SIGINT", () => bot.stop("SIGINT"));
-process.once("SIGTERM", () => bot.stop("SIGTERM"));
+app.use("/api", broadcastRoute(bot));
+const port = process.env.PORT || 3232;
+const server = app.listen(port, () => console.log(`Bot API listening on ${port}`));
+bot.launch(() => console.log("Bot started"));
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => { bot.stop(signal); server.close(); });

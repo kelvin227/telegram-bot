@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>LaunchGate support desk</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1f6;--card:#fff;--ink:#131a2e;--mute:#667089;--line:#dde2ec;--accent:#3b4fe0;--open:#b86e00;--prog:#3b4fe0;--done:#2f7d5b;--head:#131a2e;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1220;--card:#171d30;--ink:#e8ebf5;--mute:#97a0ba;--line:#29314a;--accent:#8593ff;--open:#f0a840;--prog:#8593ff;--done:#62c299;--head:#090c16;color-scheme:dark}}
+*{box-sizing:border-box;margin:0}
+body{font:14px/1.5 'Instrument Sans',system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--head);color:#fff;padding:22px 28px;display:flex;flex-wrap:wrap;gap:20px 48px;align-items:center}
+h1{font-size:20px;margin-right:auto}
+.stat b{display:block;font-size:26px;line-height:1.1}.stat span{color:#a9b1ca}
+main{display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:18px;padding:18px 28px}
+@media(max-width:800px){main{grid-template-columns:1fr;padding:12px}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+button{cursor:pointer}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.bar{display:flex;gap:8px;padding:12px;border-bottom:1px solid var(--line);flex-wrap:wrap}.bar input{flex:1;min-width:140px}
+#list{max-height:68vh;overflow:auto}
+.row{display:grid;grid-template-columns:64px 1fr auto;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:13px 14px}
+.row[aria-current=true]{background:color-mix(in srgb,var(--accent) 12%,var(--card));box-shadow:inset 3px 0 var(--accent)}
+.num{font-weight:700;font-variant-numeric:tabular-nums}small{color:var(--mute);display:block}
+.pill{align-self:start;font-size:12px;font-weight:500;padding:2px 9px;border-radius:99px;border:1px solid currentColor;white-space:nowrap}
+.Open{color:var(--open)}.InProgress{color:var(--prog)}.Closed{color:var(--done)}
+#detail{display:flex;flex-direction:column;min-height:50vh}
+#thread{padding:18px;overflow:auto;max-height:62vh;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:75%;padding:10px 13px;border-radius:12px;background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.agent{align-self:flex-end;background:var(--accent);color:var(--card)}
+.msg small{color:inherit;opacity:.75}
+.empty{padding:40px;text-align:center;color:var(--mute)}
+#team{grid-column:1/-1;padding:16px}
+.agent-bar{display:grid;grid-template-columns:160px 1fr 40px;gap:10px;margin-top:10px;align-items:center}
+.agent-bar i{height:8px;border-radius:9px;background:var(--accent);display:block}
+</style>
+</head>
+<body>
+<header>
+  <h1>LaunchGate support desk</h1>
+  <div class="stat"><b id="total">–</b><span>tickets</span></div>
+  <div class="stat"><b id="avg">–</b><span>average first reply</span></div>
+</header>
+<main>
+  <section class="panel">
+    <div class="bar">
+      <input id="q" placeholder="Search number, name or user ID" aria-label="Search tickets">
+      <select id="status" aria-label="Status"><option value="">All statuses</option><option>Open</option><option>In Progress</option><option>Closed</option></select>
+    </div>
+    <div id="list"></div>
+  </section>
+  <section class="panel" id="detail"><div class="empty">Select a ticket to read the conversation.</div></section>
+  <section class="panel" id="team"></section>
+</main>
+<script>
+const key = new URLSearchParams(location.search).get("key");
+const $ = (s) => document.querySelector(s);
+const esc = (x) => String(x ?? "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+const when = (t) => new Date(t).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const pill = (s) => `<span class="pill ${s.replace(" ", "")}">${esc(s)}</span>`;
+let selected = null;
+
+async function api(path, body) {
+  const res = await fetch("/admin/api/" + path, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(res.status);
+  return res.json();
+}
+
+async function loadList() {
+  const query = new URLSearchParams({ q: $("#q").value, status: $("#status").value });
+  try {
+    const { tickets, stats } = await api("tickets?" + query);
+    $("#total").textContent = stats.total;
+    $("#avg").textContent = stats.averageReplyMinutes == null ? "–" : stats.averageReplyMinutes + " min";
+    $("#list").innerHTML = tickets.reverse().map((t) =>
+      `<button class="row" data-id="${t.id}" aria-current="${t.id === selected}">
+        <span class="num">#${t.id}</span>
+        <span>${esc(t.name)}<small>${esc(t.category || "Other")}, ${t.messageCount} messages, ${when(t.createdAt)}</small></span>
+        ${pill(t.status)}</button>`).join("") || '<div class="empty">No tickets match. Clear the search or status filter.</div>';
+    const agents = Object.entries(stats.perAgent).sort((a, b) => b[1] - a[1]);
+    const max = agents[0]?.[1] || 1;
+    $("#team").innerHTML = "<h2>Tickets per team member</h2>" + (agents.map(([name, n]) =>
+      `<div class="agent-bar"><span>@${esc(name)}</span><span><i style="width:${n / max * 100}%"></i></span><b>${n}</b></div>`).join("")
+      || "<small>No tickets are assigned yet.</small>");
+  } catch {
+    $("#list").innerHTML = '<div class="empty">Couldn’t load tickets. Check the key in the address and that the bot is running.</div>';
+  }
+}
+
+async function open(id) {
+  selected = id;
+  const { ticket: t, messages } = await api("tickets/" + id);
+  $("#detail").innerHTML = `<div class="bar">
+      <span style="margin-right:auto"><b>#${t.id} ${esc(t.name)}</b>
+      <small>${t.username ? "@" + esc(t.username) + ", " : ""}ID ${t.userId}</small></span>
+      <input id="assignee" value="${esc(t.assignedTo || "")}" placeholder="Assign to username">
+      <select id="newStatus" aria-label="Ticket status">${["Open", "In Progress", "Closed"].map((s) => `<option ${s === t.status ? "selected" : ""}>${s}</option>`).join("")}</select>
+      <button id="save">Save changes</button></div>
+    <div id="thread">${messages.map((m) => `<div class="msg ${m.direction === "agent" ? "agent" : ""}">${esc(m.message)}<small>${esc(m.username ? "@" + m.username : m.name)}, ${when(m.time)}</small></div>`).join("") || '<div class="empty">No messages yet.</div>'}</div>`;
+  $("#thread").scrollTop = 1e9;
+  $("#save").onclick = async () => {
+    await api("tickets/" + id, { status: $("#newStatus").value, assignedTo: $("#assignee").value });
+    await open(id);
+    $("#save").textContent = "Saved";
+  };
+  loadList();
+}
+
+$("#list").onclick = (e) => { const row = e.target.closest(".row"); if (row) open(Number(row.dataset.id)); };
+$("#q").oninput = loadList;
+$("#status").onchange = loadList;
+loadList();
+setInterval(loadList, 15000);
+</script>
+</body>
+</html>
