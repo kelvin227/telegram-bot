@@ -45,7 +45,7 @@ export default async function Tickets({ searchParams }) {
       <div className="inbox">
         <section>
           {tickets.map((t) => (
-            <Link key={t.id} className="row" href={to({ ticket: t.id })} aria-current={open?.id === t.id ? "true" : undefined}>
+            <Link key={t.id} className="row" href={to({ ticket: String(t.id) })} aria-current={open?.id === t.id ? "true" : undefined}>
               <span><b>{t.name}</b><Tag status={t.status} /></span>
               <small>#{t.id}, {t.category}, {when(t.updatedAt)}</small>
             </Link>
