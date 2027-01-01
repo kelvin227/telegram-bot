@@ -19,6 +19,7 @@ const isGroup = (ctx) => ["group", "supergroup"].includes(ctx.chat?.type);
 const isSupportGroup = (ctx) => String(ctx.chat?.id) === String(supportGroupId);
 const fullName = (u) => [u.first_name, u.last_name].filter(Boolean).join(" ") || "Telegram user";
 const openTicket = (userId) => db.ticket.findFirst({ where: { userId: String(userId), status: { not: "Closed" } }, orderBy: { id: "desc" } });
+const formatTicketId = (id) => String(id).padStart(10, "0");
 const who = (u) => ({ userId: String(u.id), username: u.username || null, name: fullName(u) });
 const categoryKeyboard = () => Markup.inlineKeyboard(categories.map((c) => Markup.button.callback(c, `category:${c}`)), { columns: 2 });
 

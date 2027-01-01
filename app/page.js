@@ -19,27 +19,25 @@ export default async function Tickets({ searchParams }) {
     ...(status && { status }), ...(category && { category }), ...(owner === "none" && { assignedTo: null }),
     ...(q && { OR: [{ username: text }, { name: text }, { userId: q }, ...(number ? [{ id: number }] : [])] }),
   };
-  const [tickets, found, open] = await Promise.all([
-    db.ticket.findMany({ where, orderBy: { updatedAt: "desc" }, skip: (current - 1) * SIZE, take: SIZE }),
-    db.ticket.count({ where }),
-    ticket ? db.ticket.findUnique({ where: { id: Number(ticket) || 0 }, include: { messages: { orderBy: { time: "asc" } } } }) : null,
-  ]);
+  const tickets = await db.ticket.findMany({ where, orderBy: { updatedAt: "desc" }, skip: (current - 1) * SIZE, take: SIZE });
+  const found = await db.ticket.count({ where });
+  const open = ticket ? await db.ticket.findUnique({ where: { id: Number(ticket) || 0 }, include: { messages: { orderBy: { time: "asc" } } } }) : null;
   const filters = { q, status, category, owner, page: String(current) };
   const to = (change) => ({ pathname: "/", query: { ...filters, ...change } });
 
   return (
     <Shell current="/" title="Tickets">
       <div className="tabs">
-        {["", ...statuses].map((s) => <Link key={s} href={to({ status: s, page: "1" })} aria-current={status === s ? "true" : undefined}>{s || "All"}</Link>)}
+        {["", ...statuses].map((s, idx) => <Link key={s ? s : `all-${idx}`} href={to({ status: s, page: "1" })} aria-current={status === s ? "true" : undefined}>{s || "All"}</Link>)}
       </div>
       <form className="bar">
         <input type="hidden" name="status" value={status} />
         <input key={q} name="q" defaultValue={q} placeholder="Ticket number, name or user ID" aria-label="Search" />
         <select key={category} name="category" defaultValue={category} aria-label="Category">
-          <option value="">All categories</option>{categories.map((c) => <option key={c}>{c}</option>)}
+          <option key="all-categories" value="">All categories</option>{categories.map((c, idx) => <option key={c || `cat-${idx}`} value={c}>{c}</option>)}
         </select>
         <select key={owner} name="owner" defaultValue={owner} aria-label="Assignment">
-          <option value="">Anyone</option><option value="none">Unassigned</option>
+          <option key="anyone" value="">Anyone</option><option key="unassigned" value="none">Unassigned</option>
         </select>
         <button>Apply filters</button>
         <Link href="/">Clear</Link>
@@ -68,8 +66,8 @@ export default async function Tickets({ searchParams }) {
               </header>
               <form key={`${open.status}${open.category}${open.assignedTo}`} action={updateTicket} className="bar">
                 <input type="hidden" name="id" value={open.id} />
-                <select name="status" defaultValue={open.status} aria-label="Status">{statuses.map((s) => <option key={s}>{s}</option>)}</select>
-                <select name="category" defaultValue={open.category} aria-label="Category">{categories.map((c) => <option key={c}>{c}</option>)}</select>
+                <select name="status" defaultValue={open.status} aria-label="Status">{statuses.map((s, idx) => <option key={s || `status-${idx}`} value={s}>{s}</option>)}</select>
+                <select name="category" defaultValue={open.category} aria-label="Category">{categories.map((c, idx) => <option key={c || `cat-${idx}`} value={c}>{c}</option>)}</select>
                 <input name="assignedTo" defaultValue={open.assignedTo || ""} placeholder="Assign to username" aria-label="Assigned to" />
                 <button>Save changes</button>
               </form>
